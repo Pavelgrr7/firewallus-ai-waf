@@ -27,11 +27,15 @@ MODE="auto"            # auto | docker | local
 SEVERITY="HIGH,CRITICAL"
 IGNORE_UNFIXED=1
 SKIP_DB_UPDATE=0
+FAST_MODE=0
+TRIVY_CACHE_VOL="${TRIVY_CACHE_VOL:-sec-audit-trivy-cache}"
+SKIP_DIRS_LIST=("**/.git" "**/node_modules" "**/build" "**/dist" "**/.venv" "**/sec-audit-reports")
 DAST_URL=""
 DAST_UP=0
 WAIT_TIMEOUT=45
 OUT_DIR=""
 STRICT=0
+START_EPOCH="$(date +%s)"
 
 # Runtime state for cleanup trap
 STARTED_COMPOSE=0
@@ -76,6 +80,10 @@ Options:
       --severity LEVELS      Trivy severity filter (default: HIGH,CRITICAL)
       --include-unfixed      Include unfixed upstream CVEs in Trivy results
       --skip-db-update       Pass --skip-db-update to Trivy (offline cache mode)
+      --fast                 Fast pre-commit mode: gitleaks scans working tree only
+                             (skips full git history) and trivy fs skips duplicate secret scan
+      --skip-dirs DIRS       Comma-separated directories to exclude from Trivy scans
+                             (repeatable; added to defaults: .git, node_modules, build, dist, .venv, sec-audit-reports)
       --dast-url URL         Run OWASP ZAP baseline against URL (e.g. http://127.0.0.1:5000)
       --dast-up              Auto-start docker compose before DAST and tear down on exit
       --wait-timeout SEC     Seconds to wait for --dast-url readiness (default: 45)
@@ -184,6 +192,14 @@ while [ $# -gt 0 ]; do
     --severity)        SEVERITY="$2"; shift 2 ;;
     --include-unfixed) IGNORE_UNFIXED=0; shift ;;
     --skip-db-update)  SKIP_DB_UPDATE=1; shift ;;
+    --fast)            FAST_MODE=1; shift ;;
+    --skip-dirs)
+      IFS=',' read -r -a _extra_dirs <<< "$2"
+      for _d in "${_extra_dirs[@]}"; do
+        [ -n "$_d" ] && SKIP_DIRS_LIST+=("$_d")
+      done
+      shift 2
+      ;;
     --dast-url)        DAST_URL="$2"; shift 2 ;;
     --dast-up)         DAST_UP=1; shift ;;
     --wait-timeout)    WAIT_TIMEOUT="$2"; shift 2 ;;
@@ -252,10 +268,22 @@ TRIVY_COMMON=()
 [ "$IGNORE_UNFIXED" -eq 1 ] && TRIVY_COMMON+=(--ignore-unfixed)
 [ "$SKIP_DB_UPDATE" -eq 1 ] && TRIVY_COMMON+=(--skip-db-update)
 
+TRIVY_SKIP_ARGS=()
+for _sd in "${SKIP_DIRS_LIST[@]}"; do
+  TRIVY_SKIP_ARGS+=(--skip-dirs "$_sd")
+done
+
+TRIVY_CONFIG_FLAGS=()
+[ "$SKIP_DB_UPDATE" -eq 1 ] && TRIVY_CONFIG_FLAGS+=(--skip-check-update)
+
+TRIVY_DOCKER_CACHE=(-v "$TRIVY_CACHE_VOL:/root/.cache")
+TRIVY_DOCKER_FS_OPTS=()
+[ -d "$TARGET_ABS/.git" ] && TRIVY_DOCKER_FS_OPTS+=(--tmpfs /src/.git)
+
 printf "${C_BOLD}========================================================================${C_RESET}\n"
 printf "${C_BOLD}  DEVSECOPS SHIFT-LEFT AUDIT${C_RESET}\n"
 printf "  Target     : %s\n" "$TARGET_ABS"
-printf "  Mode       : %s (Docker ready: %s)\n" "$MODE" "$(have_docker && echo yes || echo no)"
+printf "  Mode       : %s (Docker ready: %s | Fast: %s)\n" "$MODE" "$(have_docker && echo yes || echo no)" "$([ "$FAST_MODE" -eq 1 ] && echo yes || echo no)"
 printf "  Dockerfile : %s\n" "${DOCKERFILE_PATH:-<not found>}"
 printf "  Compose    : %s\n" "${COMPOSE_PATH:-<not found>}"
 printf "  Image      : %s\n" "${IMAGE_TAG:-<none>}"
@@ -277,19 +305,32 @@ if [ "$GL_RUNNER" = "none" ]; then
   record_stage "1. Secrets (gitleaks)" "SKIP" "gitleaks not installed"
 else
   GL_RC=0
-  if [ "$GL_RUNNER" = "local" ]; then
-    if [ "$IS_GIT" -eq 1 ]; then
+  GL_SCOPE="dir"
+  if [ "$IS_GIT" -eq 1 ] && [ "$FAST_MODE" -eq 1 ]; then
+    GL_SCOPE="pre-commit diff"
+    if [ "$GL_RUNNER" = "local" ]; then
+      log_info "Running local gitleaks git --pre-commit (--fast: uncommitted diff only)..."
+      gitleaks git --pre-commit --redact -v "$TARGET_ABS" >"$GL_REPORT" 2>&1 || GL_RC=$?
+    else
+      log_info "Running gitleaks git --pre-commit in Docker (--fast: uncommitted diff only)..."
+      docker run --rm -v "$TARGET_MOUNT:/src:ro" zricethezav/gitleaks:latest \
+        git --pre-commit --redact -v /src >"$GL_REPORT" 2>&1 || GL_RC=$?
+    fi
+  elif [ "$IS_GIT" -eq 1 ]; then
+    GL_SCOPE="git"
+    if [ "$GL_RUNNER" = "local" ]; then
       log_info "Running local gitleaks detect (git history + working tree)..."
       gitleaks detect --source "$TARGET_ABS" --redact -v >"$GL_REPORT" 2>&1 || GL_RC=$?
     else
-      log_info "No .git directory — running local gitleaks dir..."
-      gitleaks dir --redact -v "$TARGET_ABS" >"$GL_REPORT" 2>&1 || GL_RC=$?
-    fi
-  else
-    if [ "$IS_GIT" -eq 1 ]; then
       log_info "Running gitleaks in Docker (git history + working tree)..."
       docker run --rm -v "$TARGET_MOUNT:/src:ro" zricethezav/gitleaks:latest \
         detect --source /src --redact -v >"$GL_REPORT" 2>&1 || GL_RC=$?
+    fi
+  else
+    GL_SCOPE="dir"
+    if [ "$GL_RUNNER" = "local" ]; then
+      log_info "No .git directory — running local gitleaks dir..."
+      gitleaks dir --redact -v "$TARGET_ABS" >"$GL_REPORT" 2>&1 || GL_RC=$?
     else
       log_info "No .git directory — running gitleaks dir in Docker..."
       docker run --rm -v "$TARGET_MOUNT:/src:ro" zricethezav/gitleaks:latest \
@@ -299,7 +340,7 @@ else
 
   if [ "$GL_RC" -eq 0 ]; then
     log_ok "No secrets detected (report: 01-gitleaks.txt)"
-    record_stage "1. Secrets (gitleaks)" "PASS" "0 leaks ($([ $IS_GIT -eq 1 ] && echo git || echo dir))"
+    record_stage "1. Secrets (gitleaks)" "PASS" "0 leaks ($GL_SCOPE)"
   else
     log_fail "Secrets detected! See $GL_REPORT"
     grep -E "Finding:|RuleID:|File:|Line:|leaks found" "$GL_REPORT" | head -n 15 || true
@@ -325,11 +366,11 @@ else
   TRIVY_RUNNER="$(pick_runner trivy)"
   if [ "$TRIVY_RUNNER" = "local" ]; then
     log_info "Running local trivy config on $TARGET_ABS..."
-    trivy config --severity "$SEVERITY" --exit-code 1 "$TARGET_ABS" >"$IAC_REPORT" 2>&1 || IAC_ISSUES=1
+    trivy config "${TRIVY_CONFIG_FLAGS[@]}" "${TRIVY_SKIP_ARGS[@]}" --severity "$SEVERITY" --exit-code 1 "$TARGET_ABS" >"$IAC_REPORT" 2>&1 || IAC_ISSUES=1
   elif [ "$TRIVY_RUNNER" = "docker" ]; then
-    log_info "Running trivy config in Docker..."
-    docker run --rm -v "$TARGET_MOUNT:/src:ro" aquasec/trivy:latest \
-      config --severity "$SEVERITY" --exit-code 1 /src >"$IAC_REPORT" 2>&1 || IAC_ISSUES=1
+    log_info "Running trivy config in Docker (cache: $TRIVY_CACHE_VOL)..."
+    docker run --rm "${TRIVY_DOCKER_CACHE[@]}" -v "$TARGET_MOUNT:/src:ro" "${TRIVY_DOCKER_FS_OPTS[@]}" aquasec/trivy:latest \
+      config "${TRIVY_CONFIG_FLAGS[@]}" "${TRIVY_SKIP_ARGS[@]}" --severity "$SEVERITY" --exit-code 1 /src >"$IAC_REPORT" 2>&1 || IAC_ISSUES=1
   else
     log_skip "trivy unavailable for IaC config scan"
   fi
@@ -407,19 +448,21 @@ fi
 
 # 3b. Dependency SCA (trivy fs)
 TRIVY_RUNNER="$(pick_runner trivy)"
+TRIVY_FS_SCANNERS="vuln,secret"
+[ "$FAST_MODE" -eq 1 ] && TRIVY_FS_SCANNERS="vuln"
 if [ "$TRIVY_RUNNER" = "none" ]; then
   log_skip "trivy unavailable for dependency SCA"
   record_stage "3b. SCA (trivy fs)" "SKIP" "trivy not installed"
 else
   SCA_RC=0
   if [ "$TRIVY_RUNNER" = "local" ]; then
-    log_info "Running local trivy fs --scanners vuln,secret --severity $SEVERITY..."
-    trivy fs "${TRIVY_COMMON[@]}" --scanners vuln,secret --severity "$SEVERITY" --exit-code 1 \
+    log_info "Running local trivy fs --scanners $TRIVY_FS_SCANNERS --severity $SEVERITY..."
+    trivy fs "${TRIVY_COMMON[@]}" "${TRIVY_SKIP_ARGS[@]}" --scanners "$TRIVY_FS_SCANNERS" --severity "$SEVERITY" --exit-code 1 \
       "$TARGET_ABS" >"$SCA_REPORT" 2>&1 || SCA_RC=$?
   else
-    log_info "Running trivy fs in Docker..."
-    docker run --rm -v "$TARGET_MOUNT:/src:ro" aquasec/trivy:latest \
-      fs "${TRIVY_COMMON[@]}" --scanners vuln,secret --severity "$SEVERITY" --exit-code 1 \
+    log_info "Running trivy fs in Docker (scanners: $TRIVY_FS_SCANNERS, cache: $TRIVY_CACHE_VOL)..."
+    docker run --rm "${TRIVY_DOCKER_CACHE[@]}" -v "$TARGET_MOUNT:/src:ro" "${TRIVY_DOCKER_FS_OPTS[@]}" aquasec/trivy:latest \
+      fs "${TRIVY_COMMON[@]}" "${TRIVY_SKIP_ARGS[@]}" --scanners "$TRIVY_FS_SCANNERS" --severity "$SEVERITY" --exit-code 1 \
       /src >"$SCA_REPORT" 2>&1 || SCA_RC=$?
   fi
 
@@ -479,8 +522,8 @@ else
       trivy image "${TRIVY_COMMON[@]}" --scanners vuln,secret --severity "$SEVERITY" --exit-code 1 \
         "$IMAGE_TAG" >"$IMG_REPORT" 2>&1 || IMG_RC=$?
     else
-      log_info "Scanning image $IMAGE_TAG with trivy in Docker..."
-      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+      log_info "Scanning image $IMAGE_TAG with trivy in Docker (cache: $TRIVY_CACHE_VOL)..."
+      docker run --rm "${TRIVY_DOCKER_CACHE[@]}" -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
         image "${TRIVY_COMMON[@]}" --scanners vuln,secret --severity "$SEVERITY" --exit-code 1 \
         "$IMAGE_TAG" >"$IMG_REPORT" 2>&1 || IMG_RC=$?
     fi
@@ -608,6 +651,7 @@ for i in "${!STAGE_NAMES[@]}"; do
   printf "  %-28s ${col}%-8s${C_RESET} %s\n" "${STAGE_NAMES[$i]}" "$st" "${STAGE_NOTES[$i]}"
 done
 printf "  Summary saved to: %s\n" "$SUMMARY_MD"
+printf "  Duration        : %ss\n" "$(( $(date +%s) - START_EPOCH ))"
 printf "${C_BOLD}========================================================================${C_RESET}\n"
 
 if [ "$OVERALL_FAIL" -eq 0 ]; then

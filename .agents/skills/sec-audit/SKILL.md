@@ -25,13 +25,17 @@ Use [scripts/sec-audit.sh](../../../scripts/sec-audit.sh) to run automated shift
 ## Procedure
 
 1. **Choose the scope based on what changed:**
-   - Default pre-push static + IaC + dependency check (fast):
+   - Fast pre-commit check (working-tree secrets, cached Trivy DB/checks, skips large ML dataset dirs):
      ```bash
-     bash ./scripts/sec-audit.sh . --mode auto -c ./docker-compose.yml
+     bash ./scripts/sec-audit.sh . --mode auto --fast --skip-dirs ai-module/data -c ./docker-compose.yml
      ```
-   - On Windows without local scanners installed, force Docker mode:
+   - Full pre-push static + IaC + dependency check (includes full git history secret scan):
      ```bash
-     bash ./scripts/sec-audit.sh . --mode docker -c ./docker-compose.yml
+     bash ./scripts/sec-audit.sh . --mode auto --skip-dirs ai-module/data -c ./docker-compose.yml
+     ```
+   - On Windows without local scanners installed, force Docker mode (Trivy DB and checks bundle are cached in the `sec-audit-trivy-cache` Docker volume):
+     ```bash
+     bash ./scripts/sec-audit.sh . --mode docker --fast --skip-dirs ai-module/data -c ./docker-compose.yml
      ```
    - When a specific service `Dockerfile` or dependencies changed, pass `-f` and `--build` (or `-i <existing-image>`):
      ```bash

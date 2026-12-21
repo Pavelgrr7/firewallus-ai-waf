@@ -1,0 +1,7 @@
+# False positives: synthetic JSESSIONID cookies in CSIC HTTP training dataset (git history + working tree / --fast)
+8239c82713bbd682f37bc6741be72a16146f6db3:ai-module/data/normalTrafficTraining.txt:square-access-token:403647
+328fb9cfe3121d913ffa724390683e237ec87662:ai-module/data/normalTrafficTraining.txt:square-access-token:403647
+ai-module/data/normalTrafficTraining.txt:square-access-token:403647
+
+# Historical commit (already removed from HEAD — ensure token is rotated/revoked in @BotFather)
+1f15de6ecb397feb3a2ecdac6b6a27838b5193b6:notification-service/app/main.py:telegram-bot-api-token:10
