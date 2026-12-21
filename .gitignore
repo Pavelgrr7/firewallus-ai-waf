@@ -7,3 +7,6 @@
 __pycache__/
 /ai-module/tests/
 .kotlin/errors/
+sec-audit-reports/
+gatling-report
+university
