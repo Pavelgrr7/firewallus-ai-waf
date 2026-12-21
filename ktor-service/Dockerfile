@@ -22,7 +22,11 @@ RUN --mount=type=cache,id=ktor-gradle,target=/root/.gradle \
 FROM eclipse-temurin:21-jre-alpine AS run
 WORKDIR /app
 
-COPY --from=build /home/gradle/src/build/libs/*-all.jar /app/app.jar
+RUN addgroup -S ktor && adduser -S ktor -G ktor
+
+COPY --from=build --chown=ktor:ktor /home/gradle/src/build/libs/*-all.jar /app/app.jar
+
+USER ktor:ktor
 
 EXPOSE 3000
 

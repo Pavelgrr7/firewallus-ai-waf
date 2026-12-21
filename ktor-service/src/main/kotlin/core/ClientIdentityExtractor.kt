@@ -13,12 +13,12 @@ object IdentityExtractor {
         val userAgent = call.request.headers["User-Agent"] ?: "unknown"
         val acceptLang = call.request.headers["Accept-Language"] ?: "unknown"
         val rawFingerprint = "$ip|$userAgent|$acceptLang"
-        val fingerprintHash = md5(rawFingerprint)
+        val fingerprintHash = sha256(rawFingerprint)
 
         val authHeader = call.request.headers["Authorization"]
         val jwtHash = if (authHeader != null && authHeader.startsWith("Bearer ")) {
             val token = authHeader.removePrefix("Bearer ")
-            md5(token)
+            sha256(token)
         } else {
             null
         }
@@ -26,9 +26,9 @@ object IdentityExtractor {
         return ClientIdentity(ip, fingerprintHash, jwtHash)
     }
 
-    // MD5 хэширование
-    private fun md5(input: String): String {
-        val bytes = MessageDigest.getInstance("MD5").digest(input.toByteArray())
+    // SHA-256 хэширование
+    private fun sha256(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
     }
 }

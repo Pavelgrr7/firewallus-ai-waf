@@ -88,7 +88,7 @@ services:
     build: './admin-frontend'
     container_name: admin-frontend
     ports:
-      - "9000:80"
+      - "9000:8080"
     depends_on:
       - backend-spring
 

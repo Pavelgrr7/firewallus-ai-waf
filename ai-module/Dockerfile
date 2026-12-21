@@ -2,10 +2,14 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+RUN groupadd -r aimodule && useradd -r -g aimodule aimodule
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY --chown=aimodule:aimodule . .
+
+USER aimodule
 
 EXPOSE 8001
 

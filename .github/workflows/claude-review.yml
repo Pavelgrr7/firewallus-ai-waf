@@ -18,7 +18,7 @@ jobs:
     steps:
     - id: 'step-0'
       name: 'Check out'
-      uses: 'actions/checkout@v4'
+      uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4
       with:
         fetch-depth: '0'
     - id: 'step-1'
@@ -39,7 +39,7 @@ jobs:
     - id: 'step-3'
       name: 'Run Claude Code Review (opus)'
       continue-on-error: true
-      uses: 'anthropics/claude-code-action@v1'
+      uses: 'anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23' # v1
       with:
         anthropic_api_key: '${{ secrets.ANTHROPIC_API_KEY }}'
         github_token: '${{ secrets.GITHUB_TOKEN }}'
@@ -51,7 +51,7 @@ jobs:
     - id: 'step-4'
       name: 'Run Claude Code Review (GPT-5.4 Fallback)'
       continue-on-error: true
-      uses: 'anthropics/claude-code-action@v1'
+      uses: 'anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23' # v1
       with:
         anthropic_api_key: '${{ secrets.ANTHROPIC_API_KEY }}'
         github_token: '${{ secrets.GITHUB_TOKEN }}'
