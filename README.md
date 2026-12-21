@@ -26,12 +26,12 @@
 7. **PostgreSQL & Spring Boot:** Хранилище для долговременного аудита безопасности, хранения статических правил и админ-панели (с использованием Flyway миграций).
 
 ## Технологический стек
-*   **Backend (Gateway):** Kotlin, Ktor, Koin (DI), Lettuce (асинхронный Redis клиент), Kafka Producer.
+*   **Backend (Gateway):** Kotlin, Ktor, Koin (DI), Lettuce, Kafka Producer.
 *   **Backend (Admin Panel):** Java/Kotlin, Spring Boot, Spring Data JPA, Flyway.
 *   **Infrastructure:** Docker, Docker Compose, Nginx.
 *   **Data Stores:** PostgreSQL (Cold data), Redis (Hot data).
 *   **ML & Analytics:** Python, FastAPI, Scikit-learn (`IsolationForest`, `TF-IDF`), joblib, locust.
-*   **Frontend (Admin Panel):** TS, React, Tailwind CSS, react-i18next (i18n).
+*   **Frontend (Admin Panel):** TS, React, Tailwind CSS, i18n.
 
 ## Текущий статус (Что реализовано)
 
@@ -70,3 +70,21 @@ docker compose up -d
 *Для запуска с DbGate (`http://localhost:8080`) необходимо использовать команду:
 
 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`*
+
+## Локальный аудит безопасности (Pre-Push)
+
+Перед пушем изменений можно прогнать локальный DevSecOps-аудит (`gitleaks`, `trivy config` / `hadolint`, SAST, `trivy fs`/`image` и опциональный OWASP ZAP) через скрипт `scripts/sec-audit.sh`:
+
+```bash
+# Базовая проверка репозитория, секретов, зависимостей и docker-compose.yml
+bash ./scripts/sec-audit.sh . --mode auto -c ./docker-compose.yml
+
+# Запуск всех сканеров внутри Docker (удобно на Windows в Git Bash)
+bash ./scripts/sec-audit.sh . --mode docker -c ./docker-compose.yml
+
+# Сборка и проверка конкретного сервиса (например, ai-module)
+bash ./scripts/sec-audit.sh ./ai-module -f ./ai-module/Dockerfile --build -i firewallus-ai:audit
+```
+
+Отчёты и сводка `summary.md` сохраняются в `sec-audit-reports/`. Для AI-агента также настроен проектный скилл `.agents/skills/sec-audit/SKILL.md` — достаточно попросить провести pre-push аудит безопасности.
+
